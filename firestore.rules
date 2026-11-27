@@ -1,0 +1,739 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default-deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Hardened Global Primitives
+    // ---------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() >= 5 &&
+        request.auth.token.email.size() <= 160;
+    }
+
+    function authEmail() {
+      return request.auth.token.email;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isVerifiedUser() && (
+        authEmail() == 'tronsmaster1@gmail.com' ||
+        authEmail() == 'superadmin.taleem@gmail.com'
+      );
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBoundedStringList(arr, maxLen, itemMax) {
+      return arr is list &&
+        arr.size() <= maxLen &&
+        (arr.size() == 0 || (arr[0] is string && arr[0].size() <= itemMax));
+    }
+
+    function isBoundedGmailList(arr) {
+      return isBoundedStringList(arr, 25, 160);
+    }
+
+    function isValidCreatedUpdated(data) {
+      return data.createdAt == request.time && data.updatedAt == request.time;
+    }
+
+    function isValidUpdatedImmutableCreated(data, oldData) {
+      return data.createdAt == oldData.createdAt && data.updatedAt == request.time;
+    }
+
+    function hasCampusAccess(data) {
+      return isBootstrappedSuperAdmin() || (
+        isVerifiedUser() &&
+        isBoundedGmailList(data.authorizedGmails) &&
+        authEmail() in data.authorizedGmails
+      );
+    }
+
+    function isTrustedCampusWriter(schoolId) {
+      return isBootstrappedSuperAdmin()
+        ? existsAfter(/databases/$(database)/documents/schools/$(schoolId))
+        : (
+            isVerifiedUser() &&
+            exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+            isBoundedGmailList(get(/databases/$(database)/documents/schools/$(schoolId)).data.authorizedGmails) &&
+            authEmail() in get(/databases/$(database)/documents/schools/$(schoolId)).data.authorizedGmails
+          );
+    }
+
+    // ---------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // ---------------------------------------------------------
+    function isValidSchool(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'emisCode', 'schoolCode', 'status', 'authorizedGmails', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'emisCode', 'schoolCode', 'boardCode', 'district', 'tehsil',
+          'unionCouncil', 'academicYear', 'established', 'shift', 'crestImageUrl',
+          'campusImageUrl', 'status', 'principalId', 'principalGmail', 'authorizedGmails',
+          'studentCount', 'teacherCount', 'attendancePct', 'nsbBalance', 'feeCollected',
+          'certificatesIssued', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 160 &&
+        data.emisCode is string && data.emisCode.size() >= 4 && data.emisCode.size() <= 32 &&
+        data.schoolCode is string && data.schoolCode.size() >= 2 && data.schoolCode.size() <= 32 &&
+        data.status in ['Active', 'Inactive', 'Archived'] &&
+        isBoundedGmailList(data.authorizedGmails) &&
+        (!('boardCode' in data) || (data.boardCode is string && data.boardCode.size() <= 32)) &&
+        (!('district' in data) || (data.district is string && data.district.size() <= 80)) &&
+        (!('tehsil' in data) || (data.tehsil is string && data.tehsil.size() <= 80)) &&
+        (!('unionCouncil' in data) || (data.unionCouncil is string && data.unionCouncil.size() <= 80)) &&
+        (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 32)) &&
+        (!('established' in data) || (data.established is string && data.established.size() <= 16)) &&
+        (!('shift' in data) || (data.shift is string && data.shift.size() <= 80)) &&
+        (!('crestImageUrl' in data) || (data.crestImageUrl is string && data.crestImageUrl.size() <= 1024)) &&
+        (!('campusImageUrl' in data) || (data.campusImageUrl is string && data.campusImageUrl.size() <= 1024)) &&
+        (!('principalId' in data) || (data.principalId is string && data.principalId.size() <= 128)) &&
+        (!('principalGmail' in data) || (data.principalGmail is string && data.principalGmail.size() <= 160)) &&
+        (!('studentCount' in data) || data.studentCount is number) &&
+        (!('teacherCount' in data) || data.teacherCount is number) &&
+        (!('attendancePct' in data) || data.attendancePct is number) &&
+        (!('nsbBalance' in data) || data.nsbBalance is number) &&
+        (!('feeCollected' in data) || data.feeCollected is number) &&
+        (!('certificatesIssued' in data) || data.certificatesIssued is number);
+    }
+
+    function isValidAdminPrincipal(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'role', 'bps', 'empId', 'loginGmail', 'assignedSchoolIds', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'role', 'bps', 'empId', 'cnic', 'email', 'loginGmail', 'phone',
+          'assignedSchoolIds', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.role in ['District Admin', 'Principal / HM'] &&
+        data.bps is string && data.bps.size() >= 2 && data.bps.size() <= 24 &&
+        data.empId is string && data.empId.size() >= 2 && data.empId.size() <= 32 &&
+        data.loginGmail is string && data.loginGmail.size() <= 160 &&
+        isBoundedStringList(data.assignedSchoolIds, 20, 128) &&
+        data.status in ['Active', 'Suspended'] &&
+        (!('cnic' in data) || (data.cnic is string && data.cnic.size() <= 32)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 32));
+    }
+
+    function isValidTeacher(data) {
+      return data.keys().hasAll([
+          'id', 'empId', 'name', 'designation', 'bps', 'loginGmail', 'schoolId', 'classId', 'subject', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'empId', 'name', 'designation', 'bps', 'cnic', 'loginGmail', 'principalGmail',
+          'schoolId', 'classId', 'assignedClassIds', 'section', 'subject', 'status', 'history',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.schoolId) &&
+        data.empId is string && data.empId.size() >= 2 && data.empId.size() <= 32 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.designation is string && data.designation.size() >= 2 && data.designation.size() <= 80 &&
+        data.bps is string && data.bps.size() >= 2 && data.bps.size() <= 24 &&
+        data.loginGmail is string && data.loginGmail.size() <= 160 &&
+        data.classId is string && data.classId.size() >= 1 && data.classId.size() <= 32 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80 &&
+        data.status in ['Active', 'Transferred'] &&
+        (!('cnic' in data) || (data.cnic is string && data.cnic.size() <= 32)) &&
+        (!('principalGmail' in data) || (data.principalGmail is string && data.principalGmail.size() <= 160)) &&
+        (!('section' in data) || (data.section is string && data.section.size() <= 40)) &&
+        (!('assignedClassIds' in data) || isBoundedStringList(data.assignedClassIds, 15, 32)) &&
+        (!('history' in data) || (data.history is list && data.history.size() <= 30));
+    }
+
+    function isValidRbacPolicy(data) {
+      return data.keys().hasAll([
+          'id', 'capability', 'module', 'superAdmin', 'headmaster', 'teacher', 'authorizedGmails', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'capability', 'module', 'superAdmin', 'headmaster', 'teacher', 'authorizedGmails', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.capability is string && data.capability.size() >= 2 && data.capability.size() <= 160 &&
+        data.module is string && data.module.size() >= 2 && data.module.size() <= 80 &&
+        data.superAdmin is bool &&
+        data.headmaster is bool &&
+        data.teacher is bool &&
+        isBoundedGmailList(data.authorizedGmails);
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll([
+          'id', 'schoolId', 'authorizedGmails', 'rollNo', 'admissionNo', 'name', 'fatherName', 'classId', 'photoCompliant', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'schoolId', 'authorizedGmails', 'rollNo', 'admissionNo', 'name', 'fatherName',
+          'fatherCnic', 'fatherOccupation', 'bForm', 'dob', 'gender', 'bloodGroup', 'address',
+          'previousSchool', 'classId', 'guardianPhone', 'historicalAttendancePct',
+          'previousTermAvg', 'photoUrl', 'photoCompliant', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.schoolId) &&
+        isBoundedGmailList(data.authorizedGmails) &&
+        data.rollNo is string && data.rollNo.size() >= 1 && data.rollNo.size() <= 24 &&
+        data.admissionNo is string && data.admissionNo.size() >= 2 && data.admissionNo.size() <= 48 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.fatherName is string && data.fatherName.size() >= 2 && data.fatherName.size() <= 120 &&
+        data.classId is string && data.classId.size() >= 1 && data.classId.size() <= 32 &&
+        data.photoCompliant is bool &&
+        (!('fatherCnic' in data) || (data.fatherCnic is string && data.fatherCnic.size() <= 32)) &&
+        (!('fatherOccupation' in data) || (data.fatherOccupation is string && data.fatherOccupation.size() <= 80)) &&
+        (!('bForm' in data) || (data.bForm is string && data.bForm.size() <= 32)) &&
+        (!('dob' in data) || (data.dob is string && data.dob.size() <= 32)) &&
+        (!('gender' in data) || data.gender in ['M', 'F']) &&
+        (!('bloodGroup' in data) || (data.bloodGroup is string && data.bloodGroup.size() <= 12)) &&
+        (!('address' in data) || (data.address is string && data.address.size() <= 240)) &&
+        (!('previousSchool' in data) || (data.previousSchool is string && data.previousSchool.size() <= 160)) &&
+        (!('guardianPhone' in data) || (data.guardianPhone is string && data.guardianPhone.size() <= 32)) &&
+        (!('historicalAttendancePct' in data) || data.historicalAttendancePct is number) &&
+        (!('previousTermAvg' in data) || data.previousTermAvg is number) &&
+        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 250000));
+    }
+
+    function isValidAdmissionForm(data) {
+      return data.keys().hasAll([
+          'id', 'schoolId', 'authorizedGmails', 'registrationNo', 'schoolEnrolmentNo',
+          'studentName', 'fatherName', 'classLevel', 'subjects', 'electiveSubjects',
+          'schoolEmisCode', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'schoolId', 'authorizedGmails', 'registrationNo', 'schoolEnrolmentNo',
+          'admissionDate', 'studentName', 'fatherName', 'dob', 'bForm', 'fatherCnic',
+          'caste', 'homeAddress', 'whatsappNumber', 'classLevel', 'section', 'subjects',
+          'specialGroup', 'electiveSubjects', 'photoUrl', 'previousSchool',
+          'schoolEmisCode', 'savedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.schoolId) &&
+        isBoundedGmailList(data.authorizedGmails) &&
+        data.registrationNo is string && data.registrationNo.size() >= 4 && data.registrationNo.size() <= 40 &&
+        data.schoolEnrolmentNo is string && data.schoolEnrolmentNo.size() >= 4 && data.schoolEnrolmentNo.size() <= 48 &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120 &&
+        data.fatherName is string && data.fatherName.size() >= 2 && data.fatherName.size() <= 120 &&
+        data.classLevel in ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th', '11th', '12th'] &&
+        isBoundedStringList(data.subjects, 20, 80) &&
+        isBoundedStringList(data.electiveSubjects, 15, 80) &&
+        data.schoolEmisCode is string && data.schoolEmisCode.size() >= 4 && data.schoolEmisCode.size() <= 32 &&
+        (!('admissionDate' in data) || (data.admissionDate is string && data.admissionDate.size() <= 32)) &&
+        (!('dob' in data) || (data.dob is string && data.dob.size() <= 32)) &&
+        (!('bForm' in data) || (data.bForm is string && data.bForm.size() <= 32)) &&
+        (!('fatherCnic' in data) || (data.fatherCnic is string && data.fatherCnic.size() <= 32)) &&
+        (!('caste' in data) || (data.caste is string && data.caste.size() <= 60)) &&
+        (!('homeAddress' in data) || (data.homeAddress is string && data.homeAddress.size() <= 240)) &&
+        (!('whatsappNumber' in data) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 32)) &&
+        (!('section' in data) || (data.section is string && data.section.size() <= 16)) &&
+        (!('specialGroup' in data) || (data.specialGroup is string && data.specialGroup.size() <= 40)) &&
+        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 250000)) &&
+        (!('previousSchool' in data) || (data.previousSchool is string && data.previousSchool.size() <= 160)) &&
+        (!('savedAt' in data) || (data.savedAt is string && data.savedAt.size() <= 40));
+    }
+
+    function isValidAttendanceRecord(data) {
+      return data.keys().hasAll([
+          'id', 'schoolId', 'authorizedGmails', 'date', 'classId', 'statuses', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'schoolId', 'authorizedGmails', 'date', 'classId', 'submittedAt', 'statuses', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.schoolId) &&
+        isBoundedGmailList(data.authorizedGmails) &&
+        data.date is string && data.date.size() >= 8 && data.date.size() <= 24 &&
+        data.classId is string && data.classId.size() >= 1 && data.classId.size() <= 32 &&
+        data.statuses is map &&
+        (!('submittedAt' in data) || data.submittedAt == null || (data.submittedAt is string && data.submittedAt.size() <= 40));
+    }
+
+    function isValidExamLedger(data) {
+      return data.keys().hasAll([
+          'id', 'schoolId', 'authorizedGmails', 'examId', 'classId', 'marks', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'schoolId', 'authorizedGmails', 'examId', 'classId', 'submittedAt', 'marks', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.schoolId) &&
+        isBoundedGmailList(data.authorizedGmails) &&
+        data.examId is string && data.examId.size() >= 2 && data.examId.size() <= 48 &&
+        data.classId is string && data.classId.size() >= 1 && data.classId.size() <= 32 &&
+        data.marks is map &&
+        (!('submittedAt' in data) || data.submittedAt == null || (data.submittedAt is string && data.submittedAt.size() <= 64));
+    }
+
+    function isValidTimetableSlot(data) {
+      return data.keys().hasAll([
+          'id', 'schoolId', 'authorizedGmails', 'day', 'classId', 'period', 'subject', 'teacherName', 'room', 'slotType', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'schoolId', 'authorizedGmails', 'day', 'classId', 'period', 'time', 'subject',
+          'teacherName', 'teacherEmpId', 'room', 'slotType', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.schoolId) &&
+        isBoundedGmailList(data.authorizedGmails) &&
+        data.day in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] &&
+        data.classId is string && data.classId.size() >= 1 && data.classId.size() <= 32 &&
+        data.period is number && data.period >= 1 && data.period <= 12 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80 &&
+        data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 120 &&
+        data.room is string && data.room.size() >= 1 && data.room.size() <= 48 &&
+        data.slotType in ['regular', 'lab', 'activity'] &&
+        (!('time' in data) || (data.time is string && data.time.size() <= 40)) &&
+        (!('teacherEmpId' in data) || (data.teacherEmpId is string && data.teacherEmpId.size() <= 32));
+    }
+
+    function isValidInventoryItem(data) {
+      return data.keys().hasAll([
+          'id', 'schoolId', 'authorizedGmails', 'assetCode', 'name', 'category', 'quantity', 'condition', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'schoolId', 'authorizedGmails', 'assetCode', 'name', 'category', 'location',
+          'quantity', 'unit', 'unitRate', 'safetyMin', 'budgetHead', 'condition', 'lastAudited',
+          'nsbVoucherRef', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.schoolId) &&
+        isBoundedGmailList(data.authorizedGmails) &&
+        data.assetCode is string && data.assetCode.size() >= 1 && data.assetCode.size() <= 48 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        data.category in ['Science Lab', 'IT Lab', 'Furniture', 'Library & Stationery'] &&
+        data.quantity is number && data.quantity >= 0 &&
+        data.condition in ['Operational', 'Needs Repair', 'Condemned'] &&
+        (!('location' in data) || (data.location is string && data.location.size() <= 120)) &&
+        (!('unit' in data) || (data.unit is string && data.unit.size() <= 32)) &&
+        (!('unitRate' in data) || data.unitRate is number) &&
+        (!('safetyMin' in data) || data.safetyMin is number) &&
+        (!('budgetHead' in data) || (data.budgetHead is string && data.budgetHead.size() <= 80)) &&
+        (!('lastAudited' in data) || (data.lastAudited is string && data.lastAudited.size() <= 32)) &&
+        (!('nsbVoucherRef' in data) || (data.nsbVoucherRef is string && data.nsbVoucherRef.size() <= 64));
+    }
+
+    function isValidCertificate(data) {
+      return data.keys().hasAll([
+          'id', 'schoolId', 'authorizedGmails', 'serialNo', 'type', 'studentName', 'studentStatusAfter', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'schoolId', 'authorizedGmails', 'serialNo', 'type', 'studentName', 'fatherName',
+          'rollNo', 'classLabel', 'bForm', 'issueDate', 'reason', 'conduct', 'studentStatusAfter',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.schoolId) &&
+        isBoundedGmailList(data.authorizedGmails) &&
+        data.serialNo is string && data.serialNo.size() >= 2 && data.serialNo.size() <= 48 &&
+        data.type in ['SLC', 'Character', 'Bonafide', 'Enrollment'] &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120 &&
+        data.studentStatusAfter in ['LEFT', 'ACTIVE'] &&
+        (!('fatherName' in data) || (data.fatherName is string && data.fatherName.size() <= 120)) &&
+        (!('rollNo' in data) || (data.rollNo is string && data.rollNo.size() <= 24)) &&
+        (!('classLabel' in data) || (data.classLabel is string && data.classLabel.size() <= 32)) &&
+        (!('bForm' in data) || (data.bForm is string && data.bForm.size() <= 32)) &&
+        (!('issueDate' in data) || (data.issueDate is string && data.issueDate.size() <= 32)) &&
+        (!('reason' in data) || (data.reason is string && data.reason.size() <= 200)) &&
+        (!('conduct' in data) || (data.conduct is string && data.conduct.size() <= 80));
+    }
+
+    function isValidFeeRecord(data) {
+      return data.keys().hasAll([
+          'id', 'schoolId', 'authorizedGmails', 'receiptNo', 'studentName', 'amount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'schoolId', 'authorizedGmails', 'receiptNo', 'studentId', 'studentName', 'fatherName',
+          'rollNo', 'classLabel', 'bForm', 'amount', 'status', 'paymentMode', 'date', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.schoolId) &&
+        isBoundedGmailList(data.authorizedGmails) &&
+        data.receiptNo is string && data.receiptNo.size() >= 1 && data.receiptNo.size() <= 48 &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120 &&
+        data.amount is number && data.amount >= 0 &&
+        data.status in ['paid', 'pending', 'exempt'] &&
+        (!('studentId' in data) || (data.studentId is string && data.studentId.size() <= 64)) &&
+        (!('fatherName' in data) || (data.fatherName is string && data.fatherName.size() <= 120)) &&
+        (!('rollNo' in data) || (data.rollNo is string && data.rollNo.size() <= 24)) &&
+        (!('classLabel' in data) || (data.classLabel is string && data.classLabel.size() <= 32)) &&
+        (!('bForm' in data) || (data.bForm is string && data.bForm.size() <= 32)) &&
+        (!('paymentMode' in data) || (data.paymentMode is string && data.paymentMode.size() <= 48)) &&
+        (!('date' in data) || (data.date is string && data.date.size() <= 32));
+    }
+
+    function isValidNsbVoucher(data) {
+      return data.keys().hasAll([
+          'id', 'schoolId', 'authorizedGmails', 'type', 'title', 'amount', 'category', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'schoolId', 'authorizedGmails', 'type', 'title', 'description', 'vendorOrSource',
+          'amount', 'date', 'signedBy', 'category', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.schoolId) &&
+        isBoundedGmailList(data.authorizedGmails) &&
+        data.type in ['inflow', 'expenditure'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.amount is number && data.amount >= 0 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 240)) &&
+        (!('vendorOrSource' in data) || (data.vendorOrSource is string && data.vendorOrSource.size() <= 160)) &&
+        (!('date' in data) || (data.date is string && data.date.size() <= 32)) &&
+        (!('signedBy' in data) || (data.signedBy is string && data.signedBy.size() <= 120));
+    }
+
+    function isValidTransferRecord(data) {
+      return data.keys().hasAll([
+          'id', 'schoolId', 'authorizedGmails', 'category', 'personName', 'direction', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'schoolId', 'authorizedGmails', 'category', 'personName', 'identifier', 'subLabel',
+          'direction', 'institution', 'reason', 'ruleStatus', 'orderOrSlcNo', 'effectiveDate',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.schoolId) &&
+        isBoundedGmailList(data.authorizedGmails) &&
+        data.category in ['student', 'teacher'] &&
+        data.personName is string && data.personName.size() >= 1 && data.personName.size() <= 120 &&
+        data.direction in ['Inward', 'Outward', 'Mutual'] &&
+        (!('identifier' in data) || (data.identifier is string && data.identifier.size() <= 64)) &&
+        (!('subLabel' in data) || (data.subLabel is string && data.subLabel.size() <= 120)) &&
+        (!('institution' in data) || (data.institution is string && data.institution.size() <= 160)) &&
+        (!('reason' in data) || (data.reason is string && data.reason.size() <= 200)) &&
+        (!('ruleStatus' in data) || (data.ruleStatus is string && data.ruleStatus.size() <= 80)) &&
+        (!('orderOrSlcNo' in data) || (data.orderOrSlcNo is string && data.orderOrSlcNo.size() <= 64)) &&
+        (!('effectiveDate' in data) || (data.effectiveDate is string && data.effectiveDate.size() <= 32));
+    }
+
+    function isValidLeaveRequest(data) {
+      return data.keys().hasAll([
+          'id', 'schoolId', 'authorizedGmails', 'applicantName', 'applicantEmpId', 'leaveType', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'schoolId', 'authorizedGmails', 'applicantName', 'applicantEmpId', 'applicantBps',
+          'designation', 'leaveType', 'fromDate', 'toDate', 'days', 'reason', 'substitute',
+          'attachment', 'status', 'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.schoolId) &&
+        isBoundedGmailList(data.authorizedGmails) &&
+        data.applicantName is string && data.applicantName.size() >= 1 && data.applicantName.size() <= 120 &&
+        data.applicantEmpId is string && data.applicantEmpId.size() >= 1 && data.applicantEmpId.size() <= 32 &&
+        data.leaveType in ['Casual Leave', 'Medical Leave', 'Earned Leave', 'Duty Leave'] &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        (!('applicantBps' in data) || (data.applicantBps is string && data.applicantBps.size() <= 24)) &&
+        (!('designation' in data) || (data.designation is string && data.designation.size() <= 80)) &&
+        (!('fromDate' in data) || (data.fromDate is string && data.fromDate.size() <= 32)) &&
+        (!('toDate' in data) || (data.toDate is string && data.toDate.size() <= 32)) &&
+        (!('days' in data) || data.days is number) &&
+        (!('reason' in data) || (data.reason is string && data.reason.size() <= 240)) &&
+        (!('substitute' in data) || (data.substitute is string && data.substitute.size() <= 120)) &&
+        (!('attachment' in data) || (data.attachment is string && data.attachment.size() <= 240)) &&
+        (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 120)) &&
+        (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 48));
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'schoolId', 'authorizedGmails', 'timestamp', 'actorName', 'actionType', 'targetEntity', 'transition', 'hash', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'schoolId', 'authorizedGmails', 'timestamp', 'actorName', 'actorRole',
+          'emisCode', 'actionType', 'targetEntity', 'transition', 'workstation', 'hash', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.schoolId) &&
+        isBoundedGmailList(data.authorizedGmails) &&
+        data.timestamp is string && data.timestamp.size() >= 4 && data.timestamp.size() <= 48 &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        data.actionType is string && data.actionType.size() >= 2 && data.actionType.size() <= 48 &&
+        data.targetEntity is string && data.targetEntity.size() >= 1 && data.targetEntity.size() <= 160 &&
+        data.transition is string && data.transition.size() >= 1 && data.transition.size() <= 240 &&
+        data.hash is string && data.hash.size() >= 4 && data.hash.size() <= 64 &&
+        (!('actorRole' in data) || (data.actorRole is string && data.actorRole.size() <= 120)) &&
+        (!('emisCode' in data) || (data.emisCode is string && data.emisCode.size() <= 32)) &&
+        (!('workstation' in data) || (data.workstation is string && data.workstation.size() <= 80));
+    }
+
+    function isValidAppSetting(data) {
+      return data.keys().hasAll(['id', 'schoolId', 'authorizedGmails', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'schoolId', 'authorizedGmails', 'activeYear', 'status', 'gazettePublished',
+          'elapsedDays', 'totalDays', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.schoolId) &&
+        isBoundedGmailList(data.authorizedGmails) &&
+        (!('activeYear' in data) || (data.activeYear is string && data.activeYear.size() <= 32)) &&
+        (!('status' in data) || data.status in ['Open', 'Locked']) &&
+        (!('gazettePublished' in data) || data.gazettePublished is bool) &&
+        (!('elapsedDays' in data) || data.elapsedDays is number) &&
+        (!('totalDays' in data) || data.totalDays is number);
+    }
+
+    // ---------------------------------------------------------
+    // Collection Match Blocks (17 Blueprint Entities)
+    // ---------------------------------------------------------
+    match /schools/{schoolId} {
+      allow get: if isValidId(schoolId) && hasCampusAccess(existing());
+      allow list: if hasCampusAccess(existing());
+      allow create: if isValidId(schoolId) && isBootstrappedSuperAdmin() && isValidSchool(incoming()) && isValidCreatedUpdated(incoming());
+      allow update: if isValidId(schoolId) && isValidSchool(incoming()) && isValidUpdatedImmutableCreated(incoming(), existing()) && (
+        isBootstrappedSuperAdmin() || (
+          isVerifiedUser() &&
+          existing().principalGmail == authEmail() &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'authorizedGmails', 'studentCount', 'teacherCount', 'attendancePct',
+            'nsbBalance', 'feeCollected', 'certificatesIssued', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidId(schoolId) && isBootstrappedSuperAdmin();
+    }
+
+    match /adminsPrincipals/{recordId} {
+      allow get: if isValidId(recordId) && (isBootstrappedSuperAdmin() || (isVerifiedUser() && existing().loginGmail == authEmail()));
+      allow list: if isBootstrappedSuperAdmin() || (isVerifiedUser() && existing().loginGmail == authEmail());
+      allow create: if isValidId(recordId) && isBootstrappedSuperAdmin() && isValidAdminPrincipal(incoming()) && isValidCreatedUpdated(incoming());
+      allow update: if isValidId(recordId) && isBootstrappedSuperAdmin() && isValidAdminPrincipal(incoming()) && isValidUpdatedImmutableCreated(incoming(), existing()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'role', 'bps', 'empId', 'cnic', 'email', 'loginGmail', 'phone',
+          'assignedSchoolIds', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(recordId) && isBootstrappedSuperAdmin();
+    }
+
+    match /teachers/{teacherId} {
+      allow get: if isValidId(teacherId) && (
+        isBootstrappedSuperAdmin() ||
+        (isVerifiedUser() && (existing().loginGmail == authEmail() || existing().principalGmail == authEmail()))
+      );
+      allow list: if isBootstrappedSuperAdmin() || (
+        isVerifiedUser() && (existing().loginGmail == authEmail() || existing().principalGmail == authEmail())
+      );
+      allow create: if isValidId(teacherId) && isVerifiedUser() && isValidTeacher(incoming()) && isValidCreatedUpdated(incoming()) &&
+        isTrustedCampusWriter(incoming().schoolId) && (
+          isBootstrappedSuperAdmin() || incoming().principalGmail == authEmail()
+        );
+      allow update: if isValidId(teacherId) && isVerifiedUser() && isValidTeacher(incoming()) && isValidUpdatedImmutableCreated(incoming(), existing()) && (
+        isBootstrappedSuperAdmin() || (
+          existing().principalGmail == authEmail() &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'loginGmail', 'classId', 'assignedClassIds', 'section', 'subject', 'status', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidId(teacherId) && isBootstrappedSuperAdmin();
+    }
+
+    match /rbacPolicies/{permId} {
+      allow get: if isValidId(permId) && hasCampusAccess(existing());
+      allow list: if hasCampusAccess(existing());
+      allow create: if isValidId(permId) && isBootstrappedSuperAdmin() && isValidRbacPolicy(incoming()) && isValidCreatedUpdated(incoming());
+      allow update: if isValidId(permId) && isBootstrappedSuperAdmin() && isValidRbacPolicy(incoming()) && isValidUpdatedImmutableCreated(incoming(), existing()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'capability', 'module', 'superAdmin', 'headmaster', 'teacher', 'authorizedGmails', 'updatedAt'
+        ]);
+      allow delete: if isValidId(permId) && isBootstrappedSuperAdmin();
+    }
+
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && hasCampusAccess(existing());
+      allow list: if hasCampusAccess(existing());
+      allow create: if isValidId(studentId) && isVerifiedUser() && isValidStudent(incoming()) && isValidCreatedUpdated(incoming()) &&
+        hasCampusAccess(incoming()) && isTrustedCampusWriter(incoming().schoolId);
+      allow update: if isValidId(studentId) && isVerifiedUser() && isValidStudent(incoming()) && isValidUpdatedImmutableCreated(incoming(), existing()) &&
+        hasCampusAccess(existing()) && incoming().schoolId == existing().schoolId && (
+          isBootstrappedSuperAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'fatherName', 'fatherCnic', 'fatherOccupation', 'bForm', 'dob',
+            'gender', 'bloodGroup', 'address', 'previousSchool', 'classId',
+            'guardianPhone', 'historicalAttendancePct', 'previousTermAvg',
+            'photoUrl', 'photoCompliant', 'authorizedGmails', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(studentId) && isBootstrappedSuperAdmin();
+    }
+
+    match /admissionForms/{formId} {
+      allow get: if isValidId(formId) && hasCampusAccess(existing());
+      allow list: if hasCampusAccess(existing());
+      allow create: if isValidId(formId) && isVerifiedUser() && isValidAdmissionForm(incoming()) && isValidCreatedUpdated(incoming()) &&
+        hasCampusAccess(incoming()) && isTrustedCampusWriter(incoming().schoolId);
+      allow update: if isValidId(formId) && isVerifiedUser() && isValidAdmissionForm(incoming()) && isValidUpdatedImmutableCreated(incoming(), existing()) &&
+        hasCampusAccess(existing()) && incoming().schoolId == existing().schoolId && (
+          isBootstrappedSuperAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'schoolEnrolmentNo', 'admissionDate', 'studentName', 'fatherName', 'dob',
+            'bForm', 'fatherCnic', 'caste', 'homeAddress', 'whatsappNumber',
+            'classLevel', 'section', 'subjects', 'specialGroup', 'electiveSubjects',
+            'photoUrl', 'previousSchool', 'savedAt', 'authorizedGmails', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(formId) && isBootstrappedSuperAdmin();
+    }
+
+    match /attendanceRecords/{recordId} {
+      allow get: if isValidId(recordId) && hasCampusAccess(existing());
+      allow list: if hasCampusAccess(existing());
+      allow create: if isValidId(recordId) && isVerifiedUser() && isValidAttendanceRecord(incoming()) && isValidCreatedUpdated(incoming()) &&
+        hasCampusAccess(incoming()) && isTrustedCampusWriter(incoming().schoolId);
+      allow update: if isValidId(recordId) && isVerifiedUser() && isValidAttendanceRecord(incoming()) && isValidUpdatedImmutableCreated(incoming(), existing()) &&
+        hasCampusAccess(existing()) && incoming().schoolId == existing().schoolId &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'submittedAt', 'statuses', 'authorizedGmails', 'updatedAt'
+        ]);
+      allow delete: if isValidId(recordId) && isBootstrappedSuperAdmin();
+    }
+
+    match /examLedgers/{ledgerId} {
+      allow get: if isValidId(ledgerId) && hasCampusAccess(existing());
+      allow list: if hasCampusAccess(existing());
+      allow create: if isValidId(ledgerId) && isVerifiedUser() && isValidExamLedger(incoming()) && isValidCreatedUpdated(incoming()) &&
+        hasCampusAccess(incoming()) && isTrustedCampusWriter(incoming().schoolId);
+      allow update: if isValidId(ledgerId) && isVerifiedUser() && isValidExamLedger(incoming()) && isValidUpdatedImmutableCreated(incoming(), existing()) &&
+        hasCampusAccess(existing()) && incoming().schoolId == existing().schoolId &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'submittedAt', 'marks', 'authorizedGmails', 'updatedAt'
+        ]);
+      allow delete: if isValidId(ledgerId) && isBootstrappedSuperAdmin();
+    }
+
+    match /timetableSlots/{slotId} {
+      allow get: if isValidId(slotId) && hasCampusAccess(existing());
+      allow list: if hasCampusAccess(existing());
+      allow create: if isValidId(slotId) && isVerifiedUser() && isValidTimetableSlot(incoming()) && isValidCreatedUpdated(incoming()) &&
+        hasCampusAccess(incoming()) && isTrustedCampusWriter(incoming().schoolId);
+      allow update: if isValidId(slotId) && isVerifiedUser() && isValidTimetableSlot(incoming()) && isValidUpdatedImmutableCreated(incoming(), existing()) &&
+        hasCampusAccess(existing()) && incoming().schoolId == existing().schoolId &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'day', 'classId', 'period', 'time', 'subject', 'teacherName', 'teacherEmpId',
+          'room', 'slotType', 'authorizedGmails', 'updatedAt'
+        ]);
+      allow delete: if isValidId(slotId) && hasCampusAccess(existing());
+    }
+
+    match /inventoryItems/{itemId} {
+      allow get: if isValidId(itemId) && hasCampusAccess(existing());
+      allow list: if hasCampusAccess(existing());
+      allow create: if isValidId(itemId) && isVerifiedUser() && isValidInventoryItem(incoming()) && isValidCreatedUpdated(incoming()) &&
+        hasCampusAccess(incoming()) && isTrustedCampusWriter(incoming().schoolId);
+      allow update: if isValidId(itemId) && isVerifiedUser() && isValidInventoryItem(incoming()) && isValidUpdatedImmutableCreated(incoming(), existing()) &&
+        hasCampusAccess(existing()) && incoming().schoolId == existing().schoolId &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'category', 'location', 'quantity', 'unit', 'unitRate', 'safetyMin',
+          'budgetHead', 'condition', 'lastAudited', 'nsbVoucherRef', 'authorizedGmails', 'updatedAt'
+        ]);
+      allow delete: if isValidId(itemId) && isBootstrappedSuperAdmin();
+    }
+
+    match /certificates/{certId} {
+      allow get: if isValidId(certId) && hasCampusAccess(existing());
+      allow list: if hasCampusAccess(existing());
+      allow create: if isValidId(certId) && isVerifiedUser() && isValidCertificate(incoming()) && isValidCreatedUpdated(incoming()) &&
+        hasCampusAccess(incoming()) && isTrustedCampusWriter(incoming().schoolId);
+      allow update: if isValidId(certId) && isBootstrappedSuperAdmin() && isValidCertificate(incoming()) && isValidUpdatedImmutableCreated(incoming(), existing()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['reason', 'conduct', 'studentStatusAfter', 'authorizedGmails', 'updatedAt']);
+      allow delete: if isValidId(certId) && isBootstrappedSuperAdmin();
+    }
+
+    match /feeRecords/{feeId} {
+      allow get: if isValidId(feeId) && hasCampusAccess(existing());
+      allow list: if hasCampusAccess(existing());
+      allow create: if isValidId(feeId) && isVerifiedUser() && isValidFeeRecord(incoming()) && isValidCreatedUpdated(incoming()) &&
+        hasCampusAccess(incoming()) && isTrustedCampusWriter(incoming().schoolId);
+      allow update: if isValidId(feeId) && isVerifiedUser() && isValidFeeRecord(incoming()) && isValidUpdatedImmutableCreated(incoming(), existing()) &&
+        hasCampusAccess(existing()) && incoming().schoolId == existing().schoolId &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'receiptNo', 'status', 'paymentMode', 'date', 'authorizedGmails', 'updatedAt'
+        ]);
+      allow delete: if isValidId(feeId) && isBootstrappedSuperAdmin();
+    }
+
+    match /nsbVouchers/{voucherId} {
+      allow get: if isValidId(voucherId) && hasCampusAccess(existing());
+      allow list: if hasCampusAccess(existing());
+      allow create: if isValidId(voucherId) && isVerifiedUser() && isValidNsbVoucher(incoming()) && isValidCreatedUpdated(incoming()) &&
+        hasCampusAccess(incoming()) && isTrustedCampusWriter(incoming().schoolId);
+      allow update: if isValidId(voucherId) && isBootstrappedSuperAdmin() && isValidNsbVoucher(incoming()) && isValidUpdatedImmutableCreated(incoming(), existing()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'amount', 'category', 'authorizedGmails', 'updatedAt']);
+      allow delete: if isValidId(voucherId) && isBootstrappedSuperAdmin();
+    }
+
+    match /transfers/{transferId} {
+      allow get: if isValidId(transferId) && hasCampusAccess(existing());
+      allow list: if hasCampusAccess(existing());
+      allow create: if isValidId(transferId) && isVerifiedUser() && isValidTransferRecord(incoming()) && isValidCreatedUpdated(incoming()) &&
+        hasCampusAccess(incoming()) && isTrustedCampusWriter(incoming().schoolId);
+      allow update: if isValidId(transferId) && isBootstrappedSuperAdmin() && isValidTransferRecord(incoming()) && isValidUpdatedImmutableCreated(incoming(), existing()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['ruleStatus', 'orderOrSlcNo', 'authorizedGmails', 'updatedAt']);
+      allow delete: if isValidId(transferId) && isBootstrappedSuperAdmin();
+    }
+
+    match /leaveRequests/{leaveId} {
+      allow get: if isValidId(leaveId) && hasCampusAccess(existing());
+      allow list: if hasCampusAccess(existing());
+      allow create: if isValidId(leaveId) && isVerifiedUser() && isValidLeaveRequest(incoming()) && isValidCreatedUpdated(incoming()) &&
+        hasCampusAccess(incoming()) && isTrustedCampusWriter(incoming().schoolId);
+      allow update: if isValidId(leaveId) && isVerifiedUser() && isValidLeaveRequest(incoming()) && isValidUpdatedImmutableCreated(incoming(), existing()) &&
+        hasCampusAccess(existing()) && incoming().schoolId == existing().schoolId && (
+          isBootstrappedSuperAdmin() || (
+            existing().status == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedBy', 'reviewedAt', 'authorizedGmails', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(leaveId) && isBootstrappedSuperAdmin();
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && hasCampusAccess(existing());
+      allow list: if hasCampusAccess(existing());
+      allow create: if isValidId(logId) && isVerifiedUser() && isValidAuditLog(incoming()) &&
+        incoming().createdAt == request.time &&
+        hasCampusAccess(incoming()) && isTrustedCampusWriter(incoming().schoolId);
+      allow update, delete: if false;
+    }
+
+    match /appSettings/{settingId} {
+      allow get: if isValidId(settingId) && hasCampusAccess(existing());
+      allow list: if hasCampusAccess(existing());
+      allow create: if isValidId(settingId) && isVerifiedUser() && isValidAppSetting(incoming()) && isValidCreatedUpdated(incoming()) &&
+        hasCampusAccess(incoming()) && isTrustedCampusWriter(incoming().schoolId);
+      allow update: if isValidId(settingId) && isVerifiedUser() && isValidAppSetting(incoming()) && isValidUpdatedImmutableCreated(incoming(), existing()) &&
+        hasCampusAccess(existing()) && incoming().schoolId == existing().schoolId &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'activeYear', 'status', 'gazettePublished', 'elapsedDays', 'totalDays', 'authorizedGmails', 'updatedAt'
+        ]);
+      allow delete: if isValidId(settingId) && isBootstrappedSuperAdmin();
+    }
+  }
+}
